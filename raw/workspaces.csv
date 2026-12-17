@@ -1,0 +1,74 @@
+workspace_id,name,plan,byok,created_at
+ws_001,Ironridge Recruiting,free,0,2026-11-26T20:45:51.673Z
+ws_002,Cedarline Partners,free,false,2026-08-10T06:32:37.913Z
+ws_003,Northwind Partners,growth,1,2026-06-04T13:41:03.992Z
+ws_004,Northwind Recruiting,scale,0,2026-10-08T20:11:39.910Z
+ws_005,Truepoint Staffing,scale,false,2026-07-30T03:22:42.136Z
+ws_006,Ironline Hiring,starter,no,2026-10-15T11:25:26.011Z
+ws_007,Peakline Staffing,free,false,2026-10-18T07:51:02.759Z
+ws_008,Northline People,growth,false,2026-08-27T12:40:14.885Z
+ws_009,Northstone Executive Search,free,false,2026-10-17T01:04:06.106Z
+ws_010,Boldfield Staffing,growth,false,2026-11-12T10:31:48.036Z
+ws_011,Openline Recruiting,free,0,2026-10-23T01:05:41.241Z
+ws_012,Openpath Hiring,free,no,2026-08-07T14:50:54.440Z
+ws_013,Lumenpath Partners,starter,false,2026-09-19T09:10:12.377Z
+ws_014,Northpoint Recruiting,scale,0,2026-07-02T00:00:00.000Z
+ws_015,Sales Demo Workspace,scale,false,2026-05-04T00:00:00.000Z
+ws_016,Bluegate Talent,scale,false,2026-07-20T15:23:05.583Z
+ws_017,Openstone Hiring,growth,false,2026-08-25T00:00:00.000Z
+ws_018,Truepath Recruiting,free,false,2026-09-19T03:02:02.616Z
+ws_019,Lumenstone People,free,false,2026-10-13T09:44:48.841Z
+ws_020,Trueline Partners,starter,false,2026-07-17T23:29:45.311Z
+ws_021,Cedarpoint Partners,scale,TRUE,2026-06-15T18:48:31.954Z
+ws_022,zz_test_do_not_use,scale,false,2026-05-04T00:00:00.000Z
+ws_023,Truegrove Partners,free,0,2026-10-10T22:36:59.698Z
+ws_024,Brightpath Hiring,growth,0,2026-08-08T15:20:38.143Z
+ws_025,Maplepath People,growth,false,2026-06-18T03:33:18.843Z
+ws_026,Peakpath People,starter,no,2026-06-11T05:06:56.077Z
+ws_027,Cleargrove People,free,false,2026-09-25T18:04:05.641Z
+ws_028,Bluewind Recruiting,free,false,2026-08-11T16:35:49.387Z
+ws_029,Maplefield Staffing,starter,false,2026-09-05T01:31:16.185Z
+ws_030,Internal QA,scale,false,2026-05-04T00:00:00.000Z
+ws_031,Cedarwind Partners,growth,false,2026-08-16T06:22:02.402Z
+ws_032,Swiftgrove Staffing,growth,,2026-07-22T07:27:09.604Z
+ws_033,Truefield Staffing,starter,,2026-07-18T09:49:38.138Z
+ws_034,Silverwind Talent,free,false,2026-11-10T15:18:08.956Z
+ws_035,Opengate Hiring,free,false,2026-07-03T06:38:19.466Z
+ws_036,Cedargrove Executive Search,growth,false,2026-10-08T19:24:45.090Z
+ws_037,Clearstone Talent,free,,2026-09-28T00:58:01.840Z
+ws_038,Boldwind Partners,free,false,2026-08-22T04:25:28.421Z
+ws_039,Maplepath Talent,starter,TRUE,2026-11-23T03:25:50.001Z
+ws_040,Primeridge Search,free,false,2026-10-22T07:18:42.205Z
+ws_041,Bluegrove Executive Search,growth,false,2026-09-04T18:37:29.451Z
+ws_042,Lumengrove Hiring,free,false,2026-11-20T08:09:38.415Z
+ws_043,Cedarpath Staffing,growth,false,2026-08-28T09:07:16.782Z
+ws_044,Maplegate Staffing,free,false,2026-06-16T15:02:34.467Z
+ws_045,Primeharbor Staffing,scale,false,2026-08-11T00:00:00.000Z
+ws_046,Openline Search,free,0,2026-07-18T11:33:12.115Z
+ws_047,Clearbridge Recruiting,scale,false,2026-08-06T11:02:08.159Z
+ws_048,Ironcrest Talent,growth,false,2026-09-14T20:21:42.749Z
+ws_049,Peakgrove Talent,growth,false,2026-10-27T10:36:08.599Z
+ws_050,Peakpoint Staffing,growth,yes,2026-08-06T04:28:22.854Z
+ws_051,Brightbridge Recruiting,free,false,2026-07-05T01:45:39.189Z
+ws_052,Swiftgate Hiring,free,,2026-10-14T03:26:01.056Z
+ws_053,Openstone Recruiting,free,false,2026-06-03T05:46:01.847Z
+ws_054,Truecrest Recruiting,scale,true,2026-06-20T00:00:00.000Z
+ws_055,Lumenharbor Executive Search,free,false,2026-11-25T15:02:42.789Z
+ws_056,Brightpoint Search,scale,FALSE,2026-09-06T00:32:11.526Z
+ws_057,Clearstone People,free,,2026-08-17T17:36:32.080Z
+ws_058,Ironridge Partners,scale,false,2026-09-03T07:07:29.497Z
+ws_059,Openpoint Partners,growth,false,2026-06-05T18:56:44.633Z
+ws_060,Swiftpoint Talent,scale,true,2026-09-03T17:03:33.760Z
+ws_061,Clearline Staffing,free,false,2026-09-17T21:45:47.096Z
+ws_062,Primecrest Executive Search,growth,false,2026-09-30T06:59:33.105Z
+ws_063,Ironpath Executive Search,growth,true,2026-08-31T07:52:15.698Z
+ws_064,Truegate People,free,false,2026-10-13T14:20:12.286Z
+ws_065,Maplepath Partners,growth,0,2026-09-05T21:09:47.903Z
+ws_066,Primefield Partners,free,false,2026-08-24T03:57:34.756Z
+ws_067,Peakpoint Talent,growth,false,2026-11-22T00:41:38.837Z
+ws_068,Ironstone Hiring,growth,false,2026-09-16T13:48:20.548Z
+ws_069,Swiftgate Staffing,starter,false,2026-10-24T16:16:18.219Z
+ws_070,Ironline People,scale,false,2026-06-23T14:15:41.596Z
+ws_071,Peakfield Talent,scale,1,2026-07-02T09:16:09.351Z
+ws_072,Northridge Staffing,starter,0,2026-10-05T22:01:24.557Z
+ws_073,Ironridge Search,free,false,2026-09-04T15:19:03.716Z
