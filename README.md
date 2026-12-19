@@ -16,6 +16,9 @@ This project turns the raw CSV and JSONL files in `raw/` into a clean, repeatabl
 
 python3 scripts/build_db.py
 
+### Command to generate charts: 
+
+python3 scripts/generate_charts.py
 
 ### Project Structure: 
 .
