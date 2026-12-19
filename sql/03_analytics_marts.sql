@@ -177,9 +177,23 @@ SELECT
     ROUND(100.0 * COUNT(*) FILTER (WHERE company IS NOT NULL AND TRIM(company) <> '') / NULLIF(COUNT(*), 0), 1) AS pct_company
 FROM analytics.dim_people;
 
--- Q6: Marketing channels - paid workspaces, paid revenue, USD-normalized ad spend & CAC
-CREATE OR REPLACE VIEW analytics.vw_q6_marketing_channels AS
-WITH normalized_spend AS (
+-- Q6: Marketing channels — full attribution/funnel/CAC/ROAS/retention view.
+--   NOTE: column layout changed from the original view, so we DROP + CREATE.
+DROP VIEW IF EXISTS analytics.vw_q6_marketing_channels CASCADE;
+
+CREATE VIEW analytics.vw_q6_marketing_channels AS
+WITH
+valid_workspaces AS (
+    SELECT workspace_id, name, plan, created_at
+    FROM clean.workspaces
+    WHERE NOT (
+        LOWER(COALESCE(name, '')) LIKE '%test%'
+        OR LOWER(COALESCE(name, '')) LIKE '%demo%'
+        OR LOWER(COALESCE(name, '')) LIKE '%internal%'
+        OR LOWER(COALESCE(name, '')) LIKE 'zz_%'
+    )
+),
+spend_norm AS (
     SELECT
         CASE LOWER(TRIM(platform))
             WHEN 'google_ads' THEN 'google'
@@ -190,61 +204,205 @@ WITH normalized_spend AS (
         CASE UPPER(TRIM(currency))
             WHEN 'AED' THEN NULLIF(TRIM(spend), '')::NUMERIC / 3.6725
             ELSE NULLIF(TRIM(spend), '')::NUMERIC
-        END AS spend_usd_est,
+        END AS spend_usd,
         COALESCE(NULLIF(TRIM(clicks), '')::BIGINT, 0) AS clicks
     FROM raw.ad_spend
 ),
-spend_by_channel AS (
+spend_agg AS (
     SELECT
         channel,
-        COALESCE(SUM(spend_usd_est), 0)::NUMERIC(12, 2) AS ad_spend_usd_est,
-        SUM(clicks) AS total_clicks
-    FROM normalized_spend
+        COALESCE(SUM(spend_usd), 0)::NUMERIC(12, 2) AS ad_spend_usd,
+        COALESCE(SUM(clicks), 0) AS clicks
+    FROM spend_norm
     GROUP BY channel
 ),
-paid_by_workspace AS (
-    SELECT
-        TRIM(workspace_id) AS workspace_id,
-        SUM(COALESCE(NULLIF(TRIM(amount), '')::NUMERIC, 0)) AS paid_revenue_usd
+paid_cash AS (
+    SELECT TRIM(workspace_id) AS workspace_id,
+           COALESCE(SUM(NULLIF(TRIM(amount), '')::NUMERIC), 0)::NUMERIC(12, 2) AS cash_paid_usd
     FROM raw.invoices
     WHERE LOWER(TRIM(status)) = 'paid'
-    GROUP BY TRIM(workspace_id)
+    GROUP BY 1
 ),
-attributed_signups AS (
+refunds AS (
+    SELECT TRIM(workspace_id) AS workspace_id,
+           COALESCE(SUM(NULLIF(TRIM(amount), '')::NUMERIC), 0)::NUMERIC(12, 2) AS refunds_usd
+    FROM raw.invoices
+    WHERE LOWER(TRIM(status)) = 'refunded'
+    GROUP BY 1
+),
+active_mrr AS (
+    SELECT TRIM(workspace_id) AS workspace_id,
+           COALESCE(SUM(
+               CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+                    THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+                    ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+               END
+           ), 0)::NUMERIC(12, 2) AS active_mrr_usd
+    FROM raw.subscriptions
+    WHERE NULLIF(TRIM(ended_at), '') IS NULL
+    GROUP BY 1
+),
+ever_paid AS (
+    SELECT DISTINCT TRIM(workspace_id) AS workspace_id
+    FROM raw.invoices
+    WHERE LOWER(TRIM(status)) = 'paid'
+),
+workspace_metrics AS (
+    SELECT
+        w.workspace_id,
+        w.plan,
+        w.created_at,
+        COALESCE(pc.cash_paid_usd, 0)::NUMERIC(12, 2) AS cash_paid_usd,
+        COALESCE(rf.refunds_usd, 0)::NUMERIC(12, 2) AS refunds_usd,
+        (COALESCE(pc.cash_paid_usd, 0) - COALESCE(rf.refunds_usd, 0))::NUMERIC(12, 2) AS net_cash_usd,
+        COALESCE(am.active_mrr_usd, 0)::NUMERIC(12, 2) AS active_mrr_usd,
+        (ep.workspace_id IS NOT NULL) AS is_ever_paid,
+        (ep.workspace_id IS NOT NULL AND COALESCE(am.active_mrr_usd, 0) > 0) AS is_active_paid
+    FROM valid_workspaces w
+    LEFT JOIN paid_cash pc ON w.workspace_id = pc.workspace_id
+    LEFT JOIN refunds rf ON w.workspace_id = rf.workspace_id
+    LEFT JOIN active_mrr am ON w.workspace_id = am.workspace_id
+    LEFT JOIN ever_paid ep ON w.workspace_id = ep.workspace_id
+),
+attr_source AS (
     SELECT
         TRIM(a.workspace_id) AS workspace_id,
-        CASE LOWER(COALESCE(NULLIF(TRIM(a.first_utm_source), ''), 'unattributed / direct'))
-            WHEN 'google' THEN 'google'
-            WHEN 'adwords' THEN 'google'
-            WHEN 'linkedin' THEN 'linkedin'
-            WHEN 'lnkd' THEN 'linkedin'
-            WHEN 'fb' THEN 'meta'
-            WHEN 'facebook' THEN 'meta'
-            WHEN 'meta' THEN 'meta'
-            WHEN 'instagram' THEN 'meta'
-            ELSE LOWER(COALESCE(NULLIF(TRIM(a.first_utm_source), ''), 'unattributed / direct'))
-        END AS channel,
-        COALESCE(p.paid_revenue_usd, 0)::NUMERIC(12, 2) AS paid_revenue_usd,
-        (COALESCE(p.paid_revenue_usd, 0) > 0) AS is_paid_ws
+        NULLIF(TRIM(a.first_utm_source), '') AS first_utm_source,
+        NULLIF(TRIM(a.last_utm_source), '') AS last_utm_source,
+        NULLIF(TRIM(a.first_referrer), '') AS first_referrer
     FROM raw.signup_attribution a
-    LEFT JOIN paid_by_workspace p ON TRIM(a.workspace_id) = p.workspace_id
+),
+channel_map AS (
+    SELECT
+        w.workspace_id,
+        a.first_utm_source,
+        a.last_utm_source,
+        a.first_referrer
+    FROM valid_workspaces w
+    LEFT JOIN attr_source a ON w.workspace_id = a.workspace_id
+),
+attr_long AS (
+    SELECT
+        workspace_id,
+        'first_touch' AS attribution_model,
+        CASE
+            WHEN first_utm_source IS NOT NULL THEN
+                CASE LOWER(first_utm_source)
+                    WHEN 'google' THEN 'google'
+                    WHEN 'adwords' THEN 'google'
+                    WHEN 'linkedin' THEN 'linkedin'
+                    WHEN 'lnkd' THEN 'linkedin'
+                    WHEN 'fb' THEN 'meta'
+                    WHEN 'facebook' THEN 'meta'
+                    WHEN 'meta' THEN 'meta'
+                    WHEN 'instagram' THEN 'meta'
+                    WHEN 'newsletter' THEN 'newsletter'
+                    ELSE LOWER(first_utm_source)
+                END
+            WHEN LOWER(COALESCE(first_referrer, '')) = 'google.com' THEN 'google_organic'
+            WHEN LOWER(COALESCE(first_referrer, '')) LIKE '%partner-blog%' THEN 'partner_blog'
+            ELSE 'direct / unattributed'
+        END AS channel
+    FROM channel_map
+    UNION ALL
+    SELECT
+        workspace_id,
+        'last_touch' AS attribution_model,
+        CASE
+            WHEN last_utm_source IS NOT NULL THEN
+                CASE LOWER(last_utm_source)
+                    WHEN 'google' THEN 'google'
+                    WHEN 'adwords' THEN 'google'
+                    WHEN 'linkedin' THEN 'linkedin'
+                    WHEN 'lnkd' THEN 'linkedin'
+                    WHEN 'fb' THEN 'meta'
+                    WHEN 'facebook' THEN 'meta'
+                    WHEN 'meta' THEN 'meta'
+                    WHEN 'instagram' THEN 'meta'
+                    WHEN 'newsletter' THEN 'newsletter'
+                    ELSE LOWER(last_utm_source)
+                END
+            WHEN LOWER(COALESCE(first_referrer, '')) = 'google.com' THEN 'google_organic'
+            WHEN LOWER(COALESCE(first_referrer, '')) LIKE '%partner-blog%' THEN 'partner_blog'
+            ELSE 'direct / unattributed'
+        END AS channel
+    FROM channel_map
+),
+enriched AS (
+    SELECT
+        al.attribution_model,
+        al.channel,
+        m.workspace_id,
+        m.plan,
+        m.cash_paid_usd,
+        m.refunds_usd,
+        m.net_cash_usd,
+        m.active_mrr_usd,
+        m.is_ever_paid,
+        m.is_active_paid
+    FROM attr_long al
+    JOIN workspace_metrics m ON al.workspace_id = m.workspace_id
+),
+agg AS (
+    SELECT
+        attribution_model,
+        channel,
+        COUNT(*) AS signups,
+        COUNT(*) FILTER (WHERE is_ever_paid) AS paid_workspaces,
+        COUNT(*) FILTER (WHERE is_active_paid) AS active_paid_workspaces,
+        COUNT(*) FILTER (WHERE is_ever_paid AND NOT is_active_paid) AS churned_paid_workspaces,
+        COALESCE(SUM(cash_paid_usd), 0)::NUMERIC(12, 2) AS cash_paid_usd,
+        COALESCE(SUM(refunds_usd), 0)::NUMERIC(12, 2) AS refunds_usd,
+        COALESCE(SUM(net_cash_usd), 0)::NUMERIC(12, 2) AS net_cash_usd,
+        COALESCE(SUM(active_mrr_usd), 0)::NUMERIC(12, 2) AS active_mrr_usd
+    FROM enriched
+    GROUP BY 1, 2
 )
 SELECT
-    s.channel,
-    COUNT(*) AS signups,
-    COUNT(*) FILTER (WHERE s.is_paid_ws) AS paid_workspaces,
-    SUM(s.paid_revenue_usd)::NUMERIC(12, 2) AS paid_revenue_usd,
-    COALESCE(sp.ad_spend_usd_est, 0)::NUMERIC(12, 2) AS ad_spend_usd_est,
-    COALESCE(sp.total_clicks, 0) AS total_clicks,
-    CASE
-        WHEN COUNT(*) FILTER (WHERE s.is_paid_ws) > 0
-        THEN (COALESCE(sp.ad_spend_usd_est, 0) / COUNT(*) FILTER (WHERE s.is_paid_ws))::NUMERIC(12, 2)
-        ELSE NULL
-    END AS cac_per_paid_ws_usd
-FROM attributed_signups s
-LEFT JOIN spend_by_channel sp ON s.channel = sp.channel
-GROUP BY s.channel, sp.ad_spend_usd_est, sp.total_clicks
-ORDER BY paid_revenue_usd DESC;
+    a.attribution_model,
+    a.channel,
+    a.signups,
+    a.paid_workspaces,
+    a.active_paid_workspaces,
+    a.churned_paid_workspaces,
+    CASE WHEN a.signups > 0
+         THEN ROUND(100.0 * a.paid_workspaces / a.signups, 1) ELSE NULL END AS signup_to_paid_pct,
+    CASE WHEN a.paid_workspaces > 0
+         THEN ROUND(100.0 * a.churned_paid_workspaces / a.paid_workspaces, 1) ELSE NULL END AS paid_churn_pct,
+    CASE WHEN a.paid_workspaces > 0
+         THEN ROUND(100.0 * a.active_paid_workspaces / a.paid_workspaces, 1) ELSE NULL END AS paid_retention_pct,
+    a.cash_paid_usd,
+    a.refunds_usd,
+    a.net_cash_usd,
+    a.active_mrr_usd,
+    CASE WHEN a.active_paid_workspaces > 0
+         THEN ROUND(a.active_mrr_usd / a.active_paid_workspaces, 2) ELSE NULL END AS avg_mrr_per_active_paid_ws_usd,
+    COALESCE(sp.ad_spend_usd, 0)::NUMERIC(12, 2) AS ad_spend_usd,
+    COALESCE(sp.clicks, 0) AS clicks,
+    CASE WHEN COALESCE(sp.clicks, 0) > 0
+         THEN ROUND(COALESCE(sp.ad_spend_usd, 0) / sp.clicks, 2) ELSE NULL END AS cpc_usd,
+    CASE WHEN a.signups > 0
+         THEN ROUND(COALESCE(sp.ad_spend_usd, 0) / a.signups, 2) ELSE NULL END AS cost_per_signup_usd,
+    CASE WHEN a.paid_workspaces > 0
+         THEN ROUND(COALESCE(sp.ad_spend_usd, 0) / a.paid_workspaces, 2) ELSE NULL END AS cac_usd,
+    CASE WHEN COALESCE(sp.ad_spend_usd, 0) > 0
+         THEN ROUND(a.net_cash_usd / sp.ad_spend_usd, 2) ELSE NULL END AS roas_cash,
+    CASE WHEN COALESCE(sp.ad_spend_usd, 0) > 0
+         THEN ROUND((a.active_mrr_usd * 12.0) / sp.ad_spend_usd, 2) ELSE NULL END AS roas_arr,
+    CASE WHEN a.paid_workspaces > 0
+          AND a.active_paid_workspaces > 0
+          AND a.active_mrr_usd > 0
+          AND COALESCE(sp.ad_spend_usd, 0) > 0
+         THEN ROUND(
+             (COALESCE(sp.ad_spend_usd, 0) / a.paid_workspaces)
+             / (a.active_mrr_usd / a.active_paid_workspaces),
+             1
+         )
+         ELSE NULL
+    END AS payback_months
+FROM agg a
+LEFT JOIN spend_agg sp ON a.channel = sp.channel
+ORDER BY a.attribution_model, a.active_mrr_usd DESC;
 
 -- Q7: Active MRR by plan (annual normalized / 12)
 CREATE OR REPLACE VIEW analytics.vw_q7_active_mrr AS
@@ -263,12 +421,257 @@ WHERE NULLIF(TRIM(ended_at), '') IS NULL
 GROUP BY LOWER(TRIM(plan))
 ORDER BY mrr_usd DESC;
 
--- Q7: Invoice status & leakage summary
-CREATE OR REPLACE VIEW analytics.vw_q7_invoice_leakage AS
+-- Q7: Invoice status & leakage summary — UPDATED with leakage_bucket
+--   real_leakage  = failed + refunded (actually lost / at-risk money)
+--   billing_noise = void (duplicate / invalid invoices — NOT real loss)
+--   collected     = paid
+--   NOTE: adding a new column requires DROP + CREATE.
+DROP VIEW IF EXISTS analytics.vw_q7_invoice_leakage CASCADE;
+
+CREATE VIEW analytics.vw_q7_invoice_leakage AS
 SELECT
     LOWER(TRIM(status)) AS status,
+    CASE
+        WHEN LOWER(TRIM(status)) IN ('failed', 'refunded') THEN 'real_leakage'
+        WHEN LOWER(TRIM(status)) = 'void' THEN 'billing_noise'
+        WHEN LOWER(TRIM(status)) = 'paid' THEN 'collected'
+        ELSE 'other'
+    END AS leakage_bucket,
     COUNT(*) AS invoice_count,
     SUM(COALESCE(NULLIF(TRIM(amount), '')::NUMERIC, 0))::NUMERIC(12, 2) AS total_amount_usd
 FROM raw.invoices
 GROUP BY LOWER(TRIM(status))
 ORDER BY total_amount_usd DESC;
+
+-- Q7: MRR concentration risk — top customers, plan mix, % of total MRR
+DROP VIEW IF EXISTS analytics.vw_q7_mrr_concentration CASCADE;
+
+CREATE VIEW analytics.vw_q7_mrr_concentration AS
+WITH active_subs AS (
+    SELECT
+        TRIM(workspace_id) AS workspace_id,
+        LOWER(TRIM(plan)) AS plan,
+        CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+             THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+             ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+        END AS mrr
+    FROM raw.subscriptions
+    WHERE NULLIF(TRIM(ended_at), '') IS NULL
+),
+ws_mrr AS (
+    SELECT workspace_id, plan, SUM(mrr) AS mrr
+    FROM active_subs
+    GROUP BY 1, 2
+),
+ranked AS (
+    SELECT
+        workspace_id,
+        plan,
+        mrr,
+        SUM(mrr) OVER () AS total_mrr,
+        ROW_NUMBER() OVER (ORDER BY mrr DESC, workspace_id) AS rn,
+        100.0 * mrr / NULLIF(SUM(mrr) OVER (), 0) AS pct_of_total
+    FROM ws_mrr
+)
+SELECT
+    workspace_id,
+    plan,
+    mrr::NUMERIC(12, 2) AS mrr,
+    rn AS customer_rank,
+    total_mrr::NUMERIC(12, 2) AS total_mrr,
+    ROUND(pct_of_total::NUMERIC, 2) AS pct_of_total,
+    CASE WHEN rn <= 5 THEN 'top_5'
+         WHEN rn <= 10 THEN 'top_10'
+         WHEN rn <= 20 THEN 'top_20'
+         ELSE 'tail'
+    END AS cohort
+FROM ranked
+ORDER BY rn;
+
+-- Q7: Failed invoice watchlist (dunning) — who needs chasing before they churn
+DROP VIEW IF EXISTS analytics.vw_q7_failed_invoice_watchlist CASCADE;
+
+CREATE VIEW analytics.vw_q7_failed_invoice_watchlist AS
+WITH failed_invoices AS (
+    SELECT
+        TRIM(workspace_id) AS workspace_id,
+        COUNT(*) AS failed_invoice_count,
+        SUM(COALESCE(NULLIF(TRIM(amount), '')::NUMERIC, 0)) AS total_failed_usd,
+        MIN(NULLIF(TRIM(issued_at), '')::TIMESTAMPTZ) AS first_failed_at,
+        MAX(NULLIF(TRIM(issued_at), '')::TIMESTAMPTZ) AS last_failed_at
+    FROM raw.invoices
+    WHERE LOWER(TRIM(status)) = 'failed'
+    GROUP BY 1
+),
+active_sub AS (
+    SELECT
+        TRIM(workspace_id) AS workspace_id,
+        BOOL_OR(NULLIF(TRIM(ended_at), '') IS NULL) AS has_active_sub,
+        MAX(CASE WHEN NULLIF(TRIM(ended_at), '') IS NULL
+                 THEN CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+                          THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+                          ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+                     END
+            END) AS active_mrr
+    FROM raw.subscriptions
+    GROUP BY 1
+),
+paid_after_failure AS (
+    SELECT
+        TRIM(workspace_id) AS workspace_id,
+        MAX(NULLIF(TRIM(issued_at), '')::TIMESTAMPTZ) AS last_paid_at
+    FROM raw.invoices
+    WHERE LOWER(TRIM(status)) = 'paid'
+    GROUP BY 1
+)
+SELECT
+    f.workspace_id,
+    f.failed_invoice_count,
+    f.total_failed_usd::NUMERIC(12, 2) AS total_failed_usd,
+    f.first_failed_at,
+    f.last_failed_at,
+    EXTRACT(EPOCH FROM (NOW() - f.first_failed_at)) / 86400.0 AS days_since_first_failure,
+    COALESCE(a.has_active_sub, FALSE) AS has_active_sub,
+    COALESCE(a.active_mrr, 0)::NUMERIC(12, 2) AS active_mrr,
+    p.last_paid_at,
+    CASE
+        WHEN NOT COALESCE(a.has_active_sub, FALSE) THEN 'already_churned'
+        WHEN p.last_paid_at IS NOT NULL AND p.last_paid_at > f.first_failed_at THEN 'recovered_then_risk'
+        ELSE 'dunning_active'
+    END AS dunning_status,
+    CASE
+        WHEN NOT COALESCE(a.has_active_sub, FALSE) THEN 'no_action (churned)'
+        WHEN p.last_paid_at IS NOT NULL AND p.last_paid_at > f.first_failed_at THEN 'monitor'
+        WHEN f.failed_invoice_count >= 2 THEN 'URGENT - contact customer'
+        ELSE 'retry payment'
+    END AS recommended_action
+FROM failed_invoices f
+LEFT JOIN active_sub a ON f.workspace_id = a.workspace_id
+LEFT JOIN paid_after_failure p ON f.workspace_id = p.workspace_id
+ORDER BY total_failed_usd DESC;
+
+-- Q7: Churn analysis by plan and month
+DROP VIEW IF EXISTS analytics.vw_q7_churn_analysis CASCADE;
+
+CREATE VIEW analytics.vw_q7_churn_analysis AS
+WITH subs AS (
+    SELECT
+        subscription_id,
+        TRIM(workspace_id) AS workspace_id,
+        LOWER(TRIM(plan)) AS plan,
+        LOWER(TRIM(billing_period)) AS billing_period,
+        CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+             THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+             ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+        END AS mrr,
+        NULLIF(TRIM(started_at), '')::TIMESTAMPTZ AS started_at,
+        NULLIF(TRIM(ended_at), '')::TIMESTAMPTZ AS ended_at,
+        LOWER(TRIM(COALESCE(end_reason, ''))) AS end_reason
+    FROM raw.subscriptions
+),
+churned AS (
+    SELECT
+        DATE_TRUNC('month', ended_at)::DATE AS churn_month,
+        workspace_id,
+        plan,
+        mrr,
+        end_reason
+    FROM subs
+    WHERE ended_at IS NOT NULL
+      AND end_reason <> 'upgraded'
+)
+SELECT
+    TO_CHAR(churn_month, 'YYYY-MM') AS churn_month,
+    COUNT(*) AS churned_logos,
+    SUM(mrr)::NUMERIC(12, 2) AS mrr_lost,
+    COUNT(*) FILTER (WHERE plan = 'scale') AS scale_churned,
+    COUNT(*) FILTER (WHERE plan = 'growth') AS growth_churned,
+    COUNT(*) FILTER (WHERE plan = 'starter') AS starter_churned,
+    SUM(mrr) FILTER (WHERE plan = 'scale')::NUMERIC(12, 2) AS scale_mrr_lost,
+    SUM(mrr) FILTER (WHERE plan = 'growth')::NUMERIC(12, 2) AS growth_mrr_lost,
+    SUM(mrr) FILTER (WHERE plan = 'starter')::NUMERIC(12, 2) AS starter_mrr_lost
+FROM churned
+GROUP BY 1
+ORDER BY 1;
+
+-- Q7: RevOps one-row scorecard (current MRR, concentration, leakage, churn)
+DROP VIEW IF EXISTS analytics.vw_q7_revops_snapshot CASCADE;
+
+CREATE VIEW analytics.vw_q7_revops_snapshot AS
+WITH current_mrr AS (
+    SELECT
+        COALESCE(SUM(CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+                          THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+                          ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+                     END), 0) AS total_mrr,
+        COUNT(DISTINCT workspace_id) AS active_paid_logos,
+        COUNT(DISTINCT workspace_id) FILTER (WHERE LOWER(TRIM(plan)) = 'scale') AS scale_logos
+    FROM raw.subscriptions
+    WHERE NULLIF(TRIM(ended_at), '') IS NULL
+),
+mrr_by_plan AS (
+    SELECT
+        LOWER(TRIM(plan)) AS plan,
+        SUM(CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+                 THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+                 ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+            END) AS mrr
+    FROM raw.subscriptions
+    WHERE NULLIF(TRIM(ended_at), '') IS NULL
+    GROUP BY 1
+),
+top_scale_mrr AS (
+    SELECT COALESCE(SUM(mrr), 0) AS scale_mrr FROM mrr_by_plan WHERE plan = 'scale'
+),
+top5 AS (
+    SELECT COALESCE(SUM(mrr), 0) AS top5_mrr FROM (
+        SELECT SUM(CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+                        THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+                        ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+                   END) AS mrr
+        FROM raw.subscriptions
+        WHERE NULLIF(TRIM(ended_at), '') IS NULL
+        GROUP BY workspace_id
+        ORDER BY mrr DESC
+        LIMIT 5
+    ) x
+),
+leakage AS (
+    SELECT
+        COALESCE(SUM(CASE WHEN LOWER(TRIM(status)) IN ('failed', 'refunded')
+                          THEN COALESCE(NULLIF(TRIM(amount), '')::NUMERIC, 0)
+                     END), 0) AS real_leakage,
+        COALESCE(SUM(CASE WHEN LOWER(TRIM(status)) = 'void'
+                          THEN COALESCE(NULLIF(TRIM(amount), '')::NUMERIC, 0)
+                     END), 0) AS billing_noise
+    FROM raw.invoices
+),
+nov_churn AS (
+    SELECT
+        COUNT(*) AS churned_logos_nov,
+        COALESCE(SUM(CASE WHEN LOWER(TRIM(billing_period)) = 'annual'
+                          THEN COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0) / 12.0
+                          ELSE COALESCE(NULLIF(TRIM(price_usd), '')::NUMERIC, 0)
+                     END), 0) AS churn_mrr_nov
+    FROM raw.subscriptions
+    WHERE NULLIF(TRIM(ended_at), '') IS NOT NULL
+      AND LOWER(TRIM(COALESCE(end_reason, ''))) <> 'upgraded'
+      AND DATE_TRUNC('month', NULLIF(TRIM(ended_at), '')::TIMESTAMPTZ) = DATE '2026-11-01'
+)
+SELECT
+    c.total_mrr::NUMERIC(12, 2) AS total_mrr,
+    c.active_paid_logos,
+    c.scale_logos,
+    ROUND(100.0 * c.scale_logos / NULLIF(c.active_paid_logos, 0), 1) AS scale_logo_pct,
+    ROUND(100.0 * ts.scale_mrr / NULLIF(c.total_mrr, 0), 1) AS scale_mrr_pct,
+    ROUND(100.0 * t5.top5_mrr / NULLIF(c.total_mrr, 0), 1) AS top5_mrr_pct,
+    l.real_leakage::NUMERIC(12, 2) AS real_leakage_usd,
+    l.billing_noise::NUMERIC(12, 2) AS billing_noise_usd,
+    n.churned_logos_nov,
+    n.churn_mrr_nov::NUMERIC(12, 2) AS churn_mrr_nov,
+    ROUND(100.0 * n.churn_mrr_nov / NULLIF(c.total_mrr + n.churn_mrr_nov, 0), 1) AS nov_churn_pct_of_start_mrr
+FROM current_mrr c
+CROSS JOIN top_scale_mrr ts
+CROSS JOIN top5 t5
+CROSS JOIN leakage l
+CROSS JOIN nov_churn n;
